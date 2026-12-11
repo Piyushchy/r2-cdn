@@ -1,5 +1,6 @@
 /**
- * File operations backed by R2: public, curl-friendly serving.
+ * File operations backed by R2: public serving plus the write/list/delete
+ * primitives used by both authenticated APIs (SSH and dashboard).
  */
 import { intVar, type Env } from "./env";
 import { applySecurityHeaders, error } from "./http";
@@ -129,4 +130,99 @@ export async function serveFile(
   const response = new Response(body, { status: 200, headers });
   if (cacheable && cache) ctx.waitUntil(cache.put(cacheKey(url.origin, key), response.clone()));
   return response;
+}
+
+export interface PutOptions {
+  /** Content-Type to store; guessed from the extension when omitted. */
+  contentType?: string | null;
+  /** Expected hex SHA-256 of the body. R2 rejects the write if it differs. */
+  sha256?: string;
+  /** Who uploaded it (stored as custom metadata for auditing). */
+  uploadedBy: string;
+}
+
+/** Store `body` at `key` and evict any stale edge-cached copy. */
+export async function putFile(
+  env: Env,
+  origin: string,
+  key: string,
+  body: ReadableStream | ArrayBuffer | null,
+  opts: PutOptions,
+): Promise<R2Object> {
+  const contentType = opts.contentType && opts.contentType !== "application/x-www-form-urlencoded"
+    ? opts.contentType
+    : guessContentType(key);
+  const object = await env.BUCKET.put(key, body ?? new ArrayBuffer(0), {
+    httpMetadata: { contentType },
+    customMetadata: { uploadedBy: opts.uploadedBy },
+    ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+  });
+  await purge(origin, key);
+  return object;
+}
+
+/** Delete `key`. Returns false when it did not exist. */
+export async function deleteFile(env: Env, origin: string, key: string): Promise<boolean> {
+  const existing = await env.BUCKET.head(key);
+  if (!existing) return false;
+  await env.BUCKET.delete(key);
+  await purge(origin, key);
+  return true;
+}
+
+export interface FileInfo {
+  key: string;
+  size: number;
+  etag: string;
+  uploaded: string;
+  contentType?: string;
+  url: string;
+}
+
+/** List files under `prefix`, paginated with an opaque cursor. */
+export async function listFiles(
+  env: Env,
+  origin: string,
+  prefix: string,
+  cursor: string | undefined,
+  limit = 100,
+): Promise<{ files: FileInfo[]; cursor?: string }> {
+  const result = await env.BUCKET.list({
+    prefix: prefix || undefined,
+    cursor,
+    limit: Math.min(Math.max(limit, 1), 1000),
+    // Runtime option missing from some workers-types releases; needed to get contentType back.
+    include: ["httpMetadata"],
+  } as R2ListOptions);
+  return {
+    files: result.objects.map((o) => ({
+      key: o.key,
+      size: o.size,
+      etag: o.etag,
+      uploaded: o.uploaded.toISOString(),
+      contentType: o.httpMetadata?.contentType,
+      url: `${origin}/${encodeKey(o.key)}`,
+    })),
+    cursor: result.truncated ? result.cursor : undefined,
+  };
+}
+
+/**
+ * Remove the local data centre's cached copy. Other data centres expire on
+ * their own after CACHE_MAX_AGE (see docs/SECURITY.md → "Caching").
+ */
+async function purge(origin: string, key: string): Promise<void> {
+  await edgeCache()?.delete(cacheKey(origin, key));
+}
+
+/** Shape returned to clients after an upload. */
+export function describeObject(origin: string, object: R2Object): FileInfo {
+  return {
+    key: object.key,
+    size: object.size,
+    etag: object.etag,
+    uploaded: object.uploaded.toISOString(),
+    contentType: object.httpMetadata?.contentType,
+    url: `${origin}/${encodeKey(object.key)}`,
+  };
 }
