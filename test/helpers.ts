@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import worker from "../src/index";
 import type { Env } from "../src/env";
+import { canonicalRequest } from "../src/auth";
 import { FakeR2, fakeCtx } from "./fake-r2";
 
 export const NAMESPACE = "cdn-upload";
@@ -78,6 +79,24 @@ export function sshSign(key: TestKey, message: string | Buffer, namespace = NAME
 }
 
 export const sha256Hex = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+/** Build a correctly signed API request. Overrides let tests tamper with any part. */
+export function signedRequest(
+  key: TestKey,
+  method: string,
+  pathAndQuery: string,
+  body?: string,
+  overrides: { timestamp?: number; sha256?: string; signPath?: string; namespace?: string } = {},
+): Request {
+  const ts = String(overrides.timestamp ?? Math.floor(Date.now() / 1000));
+  const hash = overrides.sha256 ?? sha256Hex(body ?? "");
+  const sig = sshSign(key, canonicalRequest(method, overrides.signPath ?? pathAndQuery, ts, hash), overrides.namespace);
+  return new Request(`https://cdn.test${pathAndQuery}`, {
+    method,
+    body,
+    headers: { Authorization: `SSHSIG ${sig}`, "X-CDN-Timestamp": ts, "X-Content-SHA256": hash },
+  });
+}
 
 /** Environment with a fresh fake bucket. */
 export function makeEnv(overrides: Partial<Env> = {}): Env & { BUCKET: FakeR2 } {
