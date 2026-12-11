@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `npm run dev` (never commit .dev.vars).
+OWNER_SSH_KEYS="ssh-ed25519 AAAA... you@laptop"
+OWNER_EMAILS="you@gmail.com"
+ACCESS_AUD="your-access-application-aud-tag"

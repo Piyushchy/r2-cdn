@@ -1,0 +1,27 @@
+// Wrangler configuration — https://developers.cloudflare.com/workers/wrangler/configuration/
+// Personal values (e-mail, SSH keys, Access AUD) are secrets, not vars:
+//   npx wrangler secret put OWNER_SSH_KEYS
+//   npx wrangler secret put OWNER_EMAILS
+//   npx wrangler secret put ACCESS_AUD
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "r2-cdn",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+
+  // Bucket that holds the CDN files. Create it with: npx wrangler r2 bucket create cdn
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "cdn" }],
+
+  "vars": {
+    "CACHE_MAX_AGE": "3600",
+    "SSH_NAMESPACE": "cdn-upload",
+    "MAX_CLOCK_SKEW_SECONDS": "300",
+    // e.g. "https://<team-name>.cloudflareaccess.com"
+    "ACCESS_TEAM_DOMAIN": ""
+  },
+
+  // Serve from your own domain (the zone must be on Cloudflare). Uncomment and edit:
+  // "routes": [{ "pattern": "cdn.example.com", "custom_domain": true }],
+
+  "observability": { "enabled": true }
+}
