@@ -9,8 +9,14 @@
  *   GET    /api/files?prefix=      list    ┐
  *   PUT    /api/files/<key>        upload  ├ SSH-signed (scripts/cdn)
  *   DELETE /api/files/<key>        delete  ┘
+ *
+ *   GET    /admin                  dashboard ┐
+ *   GET    /admin/api/files        list      ├ Google sign-in via Cloudflare Access
+ *   PUT    /admin/api/files/<key>  upload    │
+ *   DELETE /admin/api/files/<key>  delete    ┘
  */
-import { authorizeSsh, type AuthResult } from "./auth";
+import { adminPage } from "./admin";
+import { authorizeAccess, authorizeSsh, type AuthResult } from "./auth";
 import type { Env } from "./env";
 import { deleteFile, describeObject, listFiles, putFile, serveFile } from "./files";
 import { error, json, text } from "./http";
@@ -19,7 +25,7 @@ import { parseKey } from "./keys";
 const USAGE = `Personal CDN.
 
 Download:  curl -fLO https://<this-host>/<path/to/file>
-Upload:    use the 'cdn' CLI (SSH-key signed).
+Upload:    use the dashboard at /admin, or the 'cdn' CLI (SSH-key signed).
 `;
 
 export default {
@@ -44,6 +50,19 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     return handleApi(request, env, await authorizeSsh(request, env), path.slice("/api/files".length));
   }
   if (path === "/api" || path.startsWith("/api/")) return error(404, "unknown API route");
+
+  if (path === "/admin" || path.startsWith("/admin/")) {
+    const auth = await authorizeAccess(request, env);
+    if (path === "/admin" || path === "/admin/") {
+      if (!auth.ok) return error(auth.status, auth.reason);
+      if (request.method !== "GET") return error(405, "method not allowed", { Allow: "GET" });
+      return adminPage(auth.identity);
+    }
+    if (path === "/admin/api/files" || path.startsWith("/admin/api/files/")) {
+      return handleApi(request, env, auth, path.slice("/admin/api/files".length));
+    }
+    return error(404, "not found");
+  }
 
   // Everything else is a public file read.
   if (request.method === "OPTIONS") return preflight();
