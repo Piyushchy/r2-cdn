@@ -2,6 +2,13 @@
 
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- SSH-signed upload API (`/api/files`) using `ssh-keygen -Y sign` (SSHSIG, Ed25519).
+- Body SHA-256 binding enforced by R2 checksums; timestamp window against replay.
+- `scripts/cdn` client: `put`, `ls`, `rm`, `url`.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
