@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+#
+# cdn — upload, list and delete files on your r2-cdn using your SSH key.
+#
+# Every request is signed with `ssh-keygen -Y sign`; the Worker checks the
+# signature against OWNER_SSH_KEYS. Nothing secret ever leaves your machine.
+#
+# Requirements: bash, curl, OpenSSH >= 8.1 (ssh-keygen -Y), sha256sum or shasum.
+# Works on Linux, macOS, WSL and Git Bash on Windows.
+#
+# Configuration (environment variables):
+#   CDN_URL        Base URL of your CDN, e.g. https://cdn.example.com   (required)
+#   CDN_SSH_KEY    Private key (or public key if held by ssh-agent).     Default: ~/.ssh/id_ed25519
+#   CDN_NAMESPACE  Signature namespace; must match SSH_NAMESPACE.       Default: cdn-upload
+#
+set -euo pipefail
+
+VERSION="0.3.0"
+CDN_SSH_KEY="${CDN_SSH_KEY:-$HOME/.ssh/id_ed25519}"
+CDN_NAMESPACE="${CDN_NAMESPACE:-cdn-upload}"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  cdn put <file> [key]     Upload <file>. Key defaults to the file's name.
+                           A key ending in '/' is treated as a folder.
+  cdn ls [prefix]          List files (optionally under a prefix).
+  cdn rm <key>             Delete a file.
+  cdn url <key>            Print the public URL for a key.
+  cdn help | version
+
+Download anything with plain curl:
+  curl -fLO "$CDN_URL/<key>"
+EOF
+}
+
+die() { echo "cdn: $*" >&2; exit 1; }
+
+require_config() {
+  [[ -n "${CDN_URL:-}" ]] || die "set CDN_URL, e.g. export CDN_URL=https://cdn.example.com"
+  CDN_URL="${CDN_URL%/}"
+  [[ -f "$CDN_SSH_KEY" ]] || die "SSH key not found: $CDN_SSH_KEY (set CDN_SSH_KEY)"
+  command -v ssh-keygen >/dev/null || die "ssh-keygen not found (install OpenSSH)"
+}
+
+# Hex SHA-256 of a file, or of stdin when the argument is '-'.
+sha256_of() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# Percent-encode a key, keeping '/' so it maps onto URL path segments.
+# Must match the Worker's decoding (decodeURIComponent per path).
+urlencode() {
+  local LC_ALL=C s="$1" out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      [a-zA-Z0-9.~_/-]) out+="$c" ;;
+      *) out+=$(printf '%%%02X' "'$c") ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# sign_request METHOD PATH_AND_QUERY TIMESTAMP SHA256
+# Prints the base64 body of the SSHSIG signature (armor and newlines removed).
+# The message format must stay identical to canonicalRequest() in src/auth.ts.
+sign_request() {
+  printf '%s\n%s\n%s\n%s' "$1" "$2" "$3" "$4" \
+    | ssh-keygen -Y sign -q -n "$CDN_NAMESPACE" -f "$CDN_SSH_KEY" 2>/dev/null \
+    | sed '1d;$d' | tr -d '\r\n' \
+    || die "signing failed; is $CDN_SSH_KEY an ed25519 key (unlocked or in ssh-agent)?"
+}
+
+# api METHOD PATH_AND_QUERY [FILE] [CONTENT_TYPE] — perform a signed request.
+api() {
+  local method="$1" path="$2" file="${3:-}" ctype="${4:-}" ts hash sig
+  ts=$(date +%s)
+  if [[ -n "$file" ]]; then hash=$(sha256_of "$file"); else hash=$(printf '' | sha256_of -); fi
+  sig=$(sign_request "$method" "$path" "$ts" "$hash")
+  [[ -n "$sig" ]] || die "empty signature"
+
+  local args=(-sS --fail-with-body -X "$method"
+    -H "Authorization: SSHSIG $sig"
+    -H "X-CDN-Timestamp: $ts"
+    -H "X-Content-SHA256: $hash")
+  if [[ -n "$file" ]]; then
+    args+=(--data-binary "@$file" -H "Content-Type: ${ctype:-application/octet-stream}")
+  fi
+  curl "${args[@]}" "$CDN_URL$path"
+}
+
+cmd_put() {
+  local file="${1:-}" key="${2:-}"
+  [[ -f "$file" ]] || die "no such file: ${file:-<missing>}"
+  local name; name=$(basename -- "$file")
+  if [[ -z "$key" ]]; then key="$name"; elif [[ "$key" == */ ]]; then key="$key$name"; fi
+  key="${key#/}"
+  local ctype=""
+  if command -v file >/dev/null; then ctype=$(file --mime-type -b -- "$file" 2>/dev/null || true); fi
+  # Let the Worker guess from the extension when `file` only knows "it's text/bytes".
+  case "$ctype" in text/plain|application/octet-stream) ctype="" ;; esac
+  api PUT "/api/files/$(urlencode "$key")" "$file" "$ctype"
+}
+
+cmd_ls() {
+  local prefix="${1:-}"
+  api GET "/api/files?prefix=$(urlencode "$prefix")"
+}
+
+cmd_rm() {
+  local key="${1:-}"
+  [[ -n "$key" ]] || die "usage: cdn rm <key>"
+  api DELETE "/api/files/$(urlencode "${key#/}")" && echo "deleted $key"
+}
+
+main() {
+  local cmd="${1:-help}"; shift || true
+  case "$cmd" in
+    put|upload) require_config; cmd_put "$@" ;;
+    ls|list)    require_config; cmd_ls "$@" ;;
+    rm|delete)  require_config; cmd_rm "$@" ;;
+    url)        [[ -n "${CDN_URL:-}" ]] || die "set CDN_URL"; echo "${CDN_URL%/}/$(urlencode "${1#/}")" ;;
+    version|-v|--version) echo "cdn $VERSION" ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
