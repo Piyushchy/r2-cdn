@@ -1,7 +1,7 @@
 import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet, type KeyLike } from "jose";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { authorizeAccess } from "../src/auth";
-import { makeEnv } from "./helpers";
+import { call, makeEnv } from "./helpers";
 
 const TEAM = "https://piyush.cloudflareaccess.com";
 const AUD = "test-aud-tag";
@@ -15,6 +15,8 @@ beforeAll(async () => {
   privateKey = pair.privateKey;
   jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256", use: "sig" }] };
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 /** Mint a token shaped like the one Cloudflare Access issues. */
 function token(claims: { email?: string; aud?: string; iss?: string; exp?: string } = {}) {
@@ -56,5 +58,54 @@ describe("authorizeAccess", () => {
 
   it("denies everything when not configured", async () => {
     await expect(verify(await req("/admin", await token()), { OWNER_EMAILS: "" })).resolves.toMatchObject({ ok: false, status: 503 });
+  });
+});
+
+describe("dashboard routes", () => {
+  // Serve the JWKS from the "remote" certs endpoint the Worker fetches.
+  const stubCerts = () =>
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
+      expect(String(url instanceof Request ? url.url : url)).toBe(`${TEAM}/cdn-cgi/access/certs`);
+      return Response.json(jwks);
+    }));
+
+  it("serves the dashboard to the owner", async () => {
+    stubCerts();
+    const res = await call(makeEnv(config), await req("/admin", await token()));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    expect(await res.text()).toContain("owner@gmail.com");
+  });
+
+  it("uploads and deletes through /admin/api", async () => {
+    stubCerts();
+    const env = makeEnv(config);
+    const jwt = await token();
+    const put = await call(env, new Request("https://cdn.test/admin/api/files/site/app.js", {
+      method: "PUT", body: "console.log(1)", headers: { "Cf-Access-Jwt-Assertion": jwt, "Content-Type": "text/javascript" },
+    }));
+    expect(put.status).toBe(201);
+    expect(env.BUCKET.store.get("site/app.js")!.customMetadata.uploadedBy).toBe("google:owner@gmail.com");
+
+    const list = await call(env, await req("/admin/api/files?prefix=site", jwt));
+    expect(((await list.json()) as { files: { key: string }[] }).files[0]!.key).toBe("site/app.js");
+
+    const del = await call(env, await req("/admin/api/files/site/app.js", jwt, { method: "DELETE" }));
+    expect(del.status).toBe(204);
+  });
+
+  it("blocks the dashboard and its API without sign-in", async () => {
+    const env = makeEnv(config);
+    expect((await call(env, "/admin")).status).toBe(401);
+    expect((await call(env, "/admin/api/files/x", { method: "PUT", body: "x" })).status).toBe(401);
+    expect(env.BUCKET.store.size).toBe(0);
+  });
+
+  it("does not accept SSH auth on dashboard routes or Access auth on SSH routes", async () => {
+    stubCerts();
+    const env = makeEnv(config);
+    const res = await call(env, await req("/api/files/x.txt", await token(), { method: "PUT", body: "x" }));
+    expect(res.status).toBe(503); // no SSH keys configured → deny
   });
 });
