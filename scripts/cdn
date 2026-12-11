@@ -15,7 +15,7 @@
 #
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="1.0.0"
 CDN_SSH_KEY="${CDN_SSH_KEY:-$HOME/.ssh/id_ed25519}"
 CDN_NAMESPACE="${CDN_NAMESPACE:-cdn-upload}"
 
