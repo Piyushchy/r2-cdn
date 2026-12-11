@@ -2,6 +2,12 @@
 
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.4.0] - 2026-12-11
+
+### Added
+- Owner dashboard at `/admin` with drag-and-drop uploads, listing and deletion.
+- Google sign-in through Cloudflare Access, with in-Worker JWT validation and an owner e-mail allow-list.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
